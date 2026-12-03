@@ -466,7 +466,8 @@ def nemotron_parse_pages(
     ``nemotron_parse_table_format`` selects ``HTML`` (the 3.5 default),
     ``simple_html``, ``markdown``, or ``latex`` for Parse 3.5 Table blocks only.
     ``parse_sampling_params`` contains validated Parse 3.5 generation overrides
-    (temperature, repetition_penalty, top_k, top_p, seed, max_tokens). Remote
+    (temperature, repetition_penalty, top_k, top_p, seed, max_tokens). Local single-pass
+    vLLM also accepts detect_repetition to retain looping output as a failed page. Remote
     overrides require chat-completions URLs. In single mode, local adapters must
     be configured with those settings at construction, as the GPU actor does.
     Multi-pass supplies settings per call and uses HF defaults for unset fields.
@@ -492,7 +493,6 @@ def nemotron_parse_pages(
     """
     from nemo_retriever.common.params import ParseParams
 
-    sampling = ParseParams(**(parse_sampling_params or {}))._sampling_overrides()
     retry = remote_retry or RemoteRetryParams(
         remote_max_pool_workers=int(kwargs.get("remote_max_pool_workers", 16)),
         remote_max_retries=int(kwargs.get("remote_max_retries", 10)),
@@ -503,6 +503,8 @@ def nemotron_parse_pages(
 
     invoke_url = str(invoke_url or "").strip() or str(kwargs.get("nemotron_parse_invoke_url") or "").strip()
     use_remote = bool(invoke_url)
+    local_single_pass = not use_remote and parse_mode == "single"
+    sampling = ParseParams(**(parse_sampling_params or {}))._sampling_overrides(local_single_pass=local_single_pass)
     selected_model = nemotron_parse_model
     if not use_remote and selected_model is None:
         selected_model = getattr(model, "model_name", None)
@@ -696,12 +698,12 @@ def nemotron_parse_pages(
                 invoke_batch = getattr(model, "invoke_batch", None)
                 if invoke_batch_results is not None:
                     results = invoke_batch_results(batch_images, task_prompt=task_prompt)
-                    raw_texts = [str(result.text or "").strip() for result in results]
+                    raw_texts = [str(result.text or "") for result in results]
                     outcomes = [(result.finish_reason, result.output_tokens) for result in results]
                 elif invoke_batch is not None:
-                    raw_texts = [str(t or "").strip() for t in invoke_batch(batch_images, task_prompt=task_prompt)]
+                    raw_texts = [str(t or "") for t in invoke_batch(batch_images, task_prompt=task_prompt)]
                 else:
-                    raw_texts = [str(model.invoke(img, task_prompt=task_prompt) or "").strip() for img in batch_images]
+                    raw_texts = [str(model.invoke(img, task_prompt=task_prompt) or "") for img in batch_images]
         except BaseException as e:
             if (
                 contract is not None
@@ -740,8 +742,21 @@ def nemotron_parse_pages(
     for pos, raw_text in enumerate(raw_texts):
         idx = batch_indices[pos]
         try:
-            completion = _completion(*outcomes[pos])
+            finish_reason, output_tokens = outcomes[pos]
+            repeated = parse35 and local_single_pass and finish_reason == "repetition"
+            completion = _completion(finish_reason, output_tokens, failed=repeated)
             all_meta[idx]["completion"] = completion
+            if repeated:
+                all_meta[idx]["error"] = {
+                    "stage": "nemotron_parse",
+                    "type": "RepetitionStop",
+                    "message": "Generation stopped on repetition.",
+                }
+                all_meta[idx]["raw_response"] = raw_text
+                logger.warning(f"Warning: Nemotron Parse page failed: {_page_label(rows[idx])} (repetition)")
+                continue
+            if local_single_pass:
+                raw_text = raw_text.strip()
             if completion["status"] == "incomplete":
                 logger.warning(
                     f"Warning: Nemotron Parse page incomplete: {_page_label(rows[idx])} "

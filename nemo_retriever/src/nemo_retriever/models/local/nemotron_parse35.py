@@ -84,8 +84,8 @@ class NemotronParse35(BaseModel):
                 in the worker's visible GPU set; Transformers also supports CPU.
 
             sampling_params: Optional vLLM overrides for ``temperature``, ``top_k``,
-                ``top_p``, ``repetition_penalty``, and ``seed``. Defaults retain
-                greedy decoding. Available only with backend="vllm".
+                ``top_p``, ``repetition_penalty``, ``seed``, and the opt-in boolean
+                ``detect_repetition``. Defaults retain greedy decoding.
 
         Raises:
             ValueError: If max_tokens is not positive, the backend is unsupported,
@@ -101,12 +101,13 @@ class NemotronParse35(BaseModel):
         self._device = torch.device(device)
         if backend == "vllm" and (self._device.type != "cuda" or self._device.index not in (None, 0)):
             raise ValueError('Parse 3.5 vLLM requires device="cuda" or "cuda:0" in the worker GPU set.')
-        allowed_sampling = {"temperature", "top_k", "top_p", "repetition_penalty", "seed"}
+        allowed_sampling = {"temperature", "top_k", "top_p", "repetition_penalty", "seed", "detect_repetition"}
         if sampling_params and (backend != "vllm" or set(sampling_params) - allowed_sampling):
-            raise ValueError(
-                "sampling_params requires vllm and accepts temperature, top_k, top_p, repetition_penalty, seed."
-            )
+            raise ValueError(f"sampling_params requires vllm and accepts {', '.join(sorted(allowed_sampling))}.")
         self._sampling_params = dict(sampling_params or {})
+        self._detect_repetition = self._sampling_params.pop("detect_repetition", False)
+        if not isinstance(self._detect_repetition, bool):
+            raise ValueError("detect_repetition must be a boolean.")
         self._backend = backend
         self._hf_cache_dir = hf_cache_dir
         self._task_prompt = task_prompt
@@ -188,13 +189,15 @@ class NemotronParse35(BaseModel):
             register_nemotron_parse35_vllm()
             from vllm import SamplingParams
 
+            sampling = {"temperature": 0, "top_k": 1, "repetition_penalty": 1.1, **self._sampling_params}
+            if self._detect_repetition:
+                from vllm.sampling_params import RepetitionDetectionParams
+
+                sampling["repetition_detection"] = RepetitionDetectionParams(
+                    min_pattern_size=8, max_pattern_size=128, min_count=200
+                )
             self._generation_config = SamplingParams(
-                **{
-                    "temperature": 0,
-                    "top_k": 1,
-                    "repetition_penalty": 1.1,
-                    **self._sampling_params,
-                },
+                **sampling,
                 max_tokens=self._max_tokens,
                 skip_special_tokens=False,
             )
@@ -375,7 +378,7 @@ class NemotronParse35(BaseModel):
         for index, request in zip(keep, generated, strict=True):
             completion = request.outputs[0]
             results[index] = ParsePageResult(
-                text=completion.text.strip(),
+                text=completion.text if completion.finish_reason == "repetition" else completion.text.strip(),
                 finish_reason=completion.finish_reason,
                 output_tokens=len(completion.token_ids),
             )

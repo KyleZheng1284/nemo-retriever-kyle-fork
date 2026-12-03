@@ -21,6 +21,7 @@ from nemo_retriever.common.modality.parse import nemotron_parse35_postprocessing
 from nemo_retriever.common.params import ExtractParams
 from nemo_retriever.common.params.utils import NEMOTRON_PARSE35_MODEL
 from nemo_retriever.models.hf_model_registry import get_hf_revision
+from nemo_retriever.models.local.nemotron_parse35 import ParsePageResult
 from nemo_retriever.operators.extract.parse.nemotron_parse import (
     NEMOTRON_PARSE_REMOTE_DEFAULT_MODEL as NEMOTRON_PARSE_V12_MODEL,
     NEMOTRON_PARSE_DEFAULT_TASK_PROMPT,
@@ -97,10 +98,37 @@ def test_model_version_selects_prompt_and_postprocessing(helpers: SimpleNamespac
         assert "<table" not in result.iloc[0]["table"][0]["text"]
 
 
-def test_explicit_remote_35_honors_format_and_prompt_override(helpers: SimpleNamespace) -> None:
+def test_local_repetition_stop_retains_page_and_skips_output_routing(helpers: SimpleNamespace) -> None:
+    raw = "  " + RAW * 8 + "\n"
+    model = SimpleNamespace(
+        model_name=NEMOTRON_PARSE35_MODEL,
+        invoke_batch_results=Mock(
+            return_value=[ParsePageResult(raw, "repetition", 1746), ParsePageResult(RAW, "stop", 42)]
+        ),
+    )
+    frame = pd.concat([_frame()] * 3, ignore_index=True)
+    frame.loc[1, "page_image"] = None
+    frame["page_number"] = [11, 12, 13]
+    frame["text"] = ["PDF text", "no image", "PDF text"]
+    result = nemotron_parse_pages(
+        frame, model=model, parse_sampling_params={"detect_repetition": True}, extract_text=True, extract_tables=True
+    )
+    stopped, skipped, good = result["nemotron_parse_v1_2"]
+    assert result["page_number"].tolist() == [11, 12, 13]
+    assert stopped["completion"] == {"status": "failed", "finish_reason": "repetition", "output_tokens": 1746}
+    assert stopped["error"]["type"] == "RepetitionStop" and stopped["raw_response"] == raw
+    assert skipped["error"] is None and good["completion"]["status"] == "complete"
+    assert result["text"].tolist()[:2] == ["PDF text", "no image"]
+    assert result.at[0, "ordered_regions"] is None and result.at[0, "table"] == []
+    assert result.at[2, "table"][0]["text"] == TABLE
+    helpers.postprocess_document.assert_called_once_with(RAW)
+
+
+@pytest.mark.parametrize("reason", ["stop", "repetition"])
+def test_explicit_remote_35_honors_format_and_prompt_override(helpers: SimpleNamespace, reason: str) -> None:
     table_format = "simple_html"
     client = Mock()
-    client.invoke_parse_pages.return_value = [{"content": RAW, "finish_reason": "stop"}]
+    client.invoke_parse_pages.return_value = [{"content": RAW, "finish_reason": reason}]
     result = nemotron_parse_pages(
         _frame(),
         invoke_url="http://parse/v1/parse",

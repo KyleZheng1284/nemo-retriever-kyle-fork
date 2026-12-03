@@ -342,6 +342,13 @@ The following settings configure Parse independently of the OCR model.
 | `table_format` | Select `HTML`, `simple_html`, `markdown`, or `latex`. Full-page Parse defaults to `HTML`; chart routing defaults to `simple_html`. |
 | `task_prompt` | Override the native Parse control-token prompt for single-pass full-page extraction or chart routing. The default, `None`, preserves the selected model's prompt. Double and triple modes require `None` and use the Hugging Face stage prompts. |
 | `temperature`, `repetition_penalty`, `top_k`, `top_p`, `seed`, `max_tokens` | Override generation settings for local Parse 3.5 or a Parse 3.5 chat-completions endpoint. In double and triple modes, overrides affect only the full-page stage. Legacy models retain their defaults. |
+| `detect_repetition` | Set to `True` to stop repetition during local, single-pass, full-page Parse 3.5 generation with vLLM. Defaults to `False`. |
+
+With `ParseParams(detect_repetition=True)`, vLLM stops a page when a pattern of
+8 to 128 tokens repeats at least 200 times in a row. The extraction step keeps
+the page and any existing PDF text. It excludes the looping output from extracted
+content and records the raw response and failed completion in `nemotron_parse_v1_2`
+metadata. You can enable the guard at any DFlash2 draft length, including 16 tokens.
 
 To include text inside pictures, pass the complete control-token prompt.
 This setting applies to single-pass full-page Parse and chart routing.

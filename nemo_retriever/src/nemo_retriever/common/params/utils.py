@@ -275,7 +275,7 @@ def build_parse_actor_kwargs(params: Any, *, chart_routing: bool = False) -> dic
             kwargs["parse_mode"] = parse.mode
         if parse.task_prompt is not None:
             kwargs["task_prompt"] = parse.task_prompt
-        kwargs["parse_sampling_params"] = parse._sampling_overrides()
+        kwargs["parse_sampling_params"] = parse._sampling_overrides(local_single_pass=not chart_routing)
         if parse.api_key is not None or parse._uses_no_api_key("api_key"):
             from nemo_retriever.common.params.models import resolve_environment_reference
 

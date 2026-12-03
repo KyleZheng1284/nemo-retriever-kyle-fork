@@ -79,6 +79,7 @@ def test_vllm_pins_plugin_and_weights_and_uses_native_prompt(
     assert vllm_runtime.llm.call_args.kwargs["enable_prefix_caching"] is False
     assert vllm_runtime.sampling.call_args.kwargs["skip_special_tokens"] is False
     assert vllm_runtime.sampling.call_args.kwargs["max_tokens"] == 123
+    assert "repetition_detection" not in vllm_runtime.sampling.call_args.kwargs
     request = vllm_runtime.engine.generate.call_args.args[0][0]
     assert request["prompt"] == "<pad>" + parser._task_prompt
     assert request["multi_modal_data"]["image"].size == (16, 20)
@@ -94,6 +95,29 @@ def test_vllm_reports_length_limited_generation(vllm_runtime: SimpleNamespace) -
         ParsePageResult(text="capped", finish_reason="length", output_tokens=3)
     ]
     assert parser.invoke_batch_results([]) == []
+
+
+def test_repetition_guard_rejects_non_boolean_adapter_setting():
+    with pytest.raises(ValueError, match="detect_repetition must be a boolean"):
+        NemotronParse35(sampling_params={"detect_repetition": "false"})
+
+
+def test_vllm_repetition_guard_config_and_verbatim_output(vllm_runtime, monkeypatch):
+    sampling = ModuleType("vllm.sampling_params")
+    sampling.RepetitionDetectionParams = MagicMock()
+    monkeypatch.setitem(sys.modules, sampling.__name__, sampling)
+    raw = "  repeated line\n" * 8
+    vllm_runtime.engine.generate.return_value = [
+        SimpleNamespace(outputs=[SimpleNamespace(text=raw, finish_reason="repetition", token_ids=[1, 2, 3])])
+    ]
+    parser = NemotronParse35(sampling_params={"detect_repetition": True})
+    assert parser.invoke_batch_results([Image.new("RGB", (16, 20))]) == [
+        ParsePageResult(text=raw, finish_reason="repetition", output_tokens=3)
+    ]
+    sampling.RepetitionDetectionParams.assert_called_once_with(min_pattern_size=8, max_pattern_size=128, min_count=200)
+    settings = vllm_runtime.sampling.call_args.kwargs
+    assert settings["repetition_detection"] is sampling.RepetitionDetectionParams.return_value
+    assert "detect_repetition" not in settings
 
 
 @pytest.mark.parametrize("tokens", [None, 32])

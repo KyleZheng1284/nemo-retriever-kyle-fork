@@ -139,6 +139,43 @@ def test_local_fullpage_adapter_receives_explicit_sampling():
     assert actor.get_constructor_kwargs()["parse_sampling_params"] == SAMPLING
 
 
+def test_local_repetition_guard_reaches_reconstructed_pdf_actor():
+    params = ExtractParams(method="nemotron_parse", parse=ParseParams(detect_repetition=True))
+    graph = build_graph(extraction_mode="pdf", extract_params=params)
+    actor = NemotronParseGPUActor(**get_node_kwargs(graph, "NemotronParseActor"))
+    with patch("nemo_retriever.models.local.NemotronParse35") as factory:
+        NemotronParseGPUActor(**actor.get_constructor_kwargs())._ensure_model()
+    assert factory.call_args.kwargs["sampling_params"] == {"detect_repetition": True}
+
+
+@pytest.mark.parametrize(
+    "extract,parse",
+    [
+        ({"invoke_url": URL}, {}),
+        ({}, {"invoke_url": URL}),
+        ({}, {"mode": "double"}),
+        ({}, {"mode": "triple"}),
+        ({}, {"model": NEMOTRON_PARSE_V12_MODEL}),
+        ({"method": "ocr", "chart_routing": True}, {}),
+    ],
+)
+def test_repetition_guard_requires_local_single_pass_parse35(extract, parse):
+    with pytest.raises(ValueError):
+        ExtractParams(**{"method": "nemotron_parse", **extract}, parse=ParseParams(detect_repetition=True, **parse))
+
+
+@pytest.mark.parametrize("options", [{"invoke_url": URL}, {"parse_mode": "double"}])
+def test_page_function_rejects_guard_on_unsupported_paths(options):
+    with pytest.raises(ValueError, match="(?i)repetition"):
+        nemotron_parse_pages(
+            pd.DataFrame(),
+            model=Mock(),
+            nemotron_parse_model=NEMOTRON_PARSE35_MODEL,
+            parse_sampling_params={"detect_repetition": True},
+            **options,
+        )
+
+
 def test_remote_fullpage_sends_zero_temperature_and_all_overrides(monkeypatch):
     from nemo_retriever.operators.extract.parse import nemotron_parse as module
 

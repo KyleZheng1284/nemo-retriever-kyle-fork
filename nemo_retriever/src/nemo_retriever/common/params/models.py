@@ -593,6 +593,7 @@ class ParseParams(_ParamsModel):
             or latex. Other block classes retain their model output rendering.
         temperature: Nonnegative sampling temperature; zero selects greedy decoding.
         repetition_penalty: Positive repetition penalty.
+        detect_repetition: Stop repeated generation in local single-pass Parse 3.5 (default: False).
         top_k: Positive top-k cutoff, or -1 to disable top-k filtering.
         top_p: Nucleus probability in (0, 1].
         seed: Optional nonnegative random seed.
@@ -655,6 +656,10 @@ class ParseParams(_ParamsModel):
             "backend default or 0.1 for chart crops."
         ),
     )
+    detect_repetition: bool = Field(
+        default=False,
+        description="Stop repeated token patterns during local single-pass Parse 3.5 vLLM generation.",
+    )
     repetition_penalty: Optional[float] = Field(
         default=None,
         gt=0,
@@ -708,9 +713,14 @@ class ParseParams(_ParamsModel):
             raise ValueError("Parse top_k must be a positive integer or -1 to disable top-k filtering.")
         return value
 
-    def _sampling_overrides(self) -> dict[str, Any]:
+    def _sampling_overrides(self, *, local_single_pass: bool = False) -> dict[str, Any]:
         keys = ("temperature", "repetition_penalty", "top_k", "top_p", "seed", "max_tokens")
-        return {key: getattr(self, key) for key in keys if getattr(self, key) is not None}
+        overrides = {key: getattr(self, key) for key in keys if getattr(self, key) is not None}
+        if self.detect_repetition:
+            if not local_single_pass:
+                raise ValueError("Repetition detection requires local single-pass Nemotron Parse.")
+            overrides["detect_repetition"] = True
+        return overrides
 
 
 class ExtractParams(_ParamsModel):
@@ -870,7 +880,13 @@ class ExtractParams(_ParamsModel):
                     model=self.nemotron_parse_model,
                     invoke_url=self.nemotron_parse_invoke_url or self.invoke_url,
                 )
-            if self.parse._sampling_overrides():
+            if self.parse._sampling_overrides(
+                local_single_pass=(
+                    self.method == "nemotron_parse"
+                    and self.parse.mode == "single"
+                    and not (self.nemotron_parse_invoke_url or self.invoke_url)
+                )
+            ):
                 endpoints = validate_nemotron_parse_endpoint_list(
                     self.nemotron_parse_invoke_url or (self.invoke_url if not self.chart_routing else None)
                 )
