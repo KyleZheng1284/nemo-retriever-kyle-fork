@@ -315,16 +315,24 @@ def test_ordered_page_embedding_without_regions_falls_back_to_selected_columns()
 
 
 @pytest.mark.parametrize("shape", [(40, 100, 3), (100, 40, 3), (40, 40, 3)])
-def test_remote_crop_padding_matches_local_pixels_without_numpy_roundtrip(shape):
+def test_remote_crop_padding_matches_local_pixels(shape):
     crop = np.arange(np.prod(shape), dtype=np.uint8).reshape(shape)
-    encoded = shared._np_rgb_to_b64_png(crop)
-    padded = shared._pad_remote_ocr_crop(encoded)
-    with Image.open(io.BytesIO(base64.b64decode(padded))) as image:
-        actual = np.asarray(image)
+    page = {
+        "page_image": {"image_b64": shared._np_rgb_to_b64_png(crop)},
+        "page_elements_v3": {"detections": [{"label_name": "table", "bbox_xyxy_norm": [0, 0, 1, 1]}]},
+    }
+    sent = []
+
+    class Client:
+        def invoke_image_inference_batches(self, **kwargs):
+            sent.extend(kwargs["image_b64_list"])
+            return [[] for _ in kwargs["image_b64_list"]]
+
+    shared.ocr_page_elements(
+        pd.DataFrame([page]), invoke_url="https://example.invalid/ocr", nim_client=Client(), extract_tables=True
+    )
     expected, _, _ = shared._prepare_ocr_crop(crop, "bottom_right")
-    np.testing.assert_array_equal(actual, expected)
-    if shape[0] == shape[1]:
-        assert padded == encoded
+    assert sent == [shared._np_rgb_to_b64_png(expected)]
 
 
 @pytest.mark.parametrize("serialization", ["memory", "arrow", "parquet"])

@@ -235,20 +235,6 @@ def _prepare_ocr_crop(crop_array: np.ndarray, padding: Optional[str] = None):
     return padded, original_hw, (side, side)
 
 
-def _pad_remote_ocr_crop(crop_b64: str) -> str:
-    """Pad an encoded RGB crop with Pillow, avoiding a NumPy conversion."""
-    with Image.open(io.BytesIO(base64.b64decode(crop_b64))) as image:
-        width, height = image.size
-        if width == height:
-            return crop_b64
-        side = max(width, height)
-        padded = Image.new("RGB", (side, side), (255, 255, 255))
-        padded.paste(image, (0, 0))
-        buffer = io.BytesIO()
-        padded.save(buffer, format="PNG")
-        return base64.b64encode(buffer.getvalue()).decode("ascii")
-
-
 def _ordered_blocks_to_text(preds: Any, crop_hw: Tuple[int, int], *, separator: str = "\n") -> str:
     """Apply research do_ocr's pixel-space DBSCAN row ordering."""
     from nemo_retriever.common.modality.table_and_chart import (
@@ -728,6 +714,7 @@ class _RemoteOCRCropJob:
     label_name: str
     bbox: List[float]
     crop_b64: str
+    crop_hw: Tuple[int, int]
 
 
 def _record_ocr_error(row_result: _OCRRowResult, exc: BaseException) -> None:
@@ -853,18 +840,6 @@ def _append_ocr_prediction(
         row_result.text_regions.append({**entry, "label_name": label_name})
 
 
-def _remote_crop_shape(crop_b64: str) -> Tuple[int, int]:
-    """Return ``(height, width)`` for a remote crop when it can be decoded."""
-
-    try:
-        raw = base64.b64decode(crop_b64)
-        with Image.open(io.BytesIO(raw)) as crop_image:
-            width, height = crop_image.size
-            return (height, width)
-    except Exception:
-        return (0, 0)
-
-
 def _run_remote_ocr(
     prepared_rows: List[_PreparedOCRRow],
     row_results: List[_OCRRowResult],
@@ -910,14 +885,13 @@ def _run_remote_ocr(
                 continue
             try:
                 preds = _extract_remote_ocr_item(response_item)
-                crop_hw = _remote_crop_shape(job.crop_b64)
                 _append_ocr_prediction(
                     row_results[job.row_index],
                     row=job.row,
                     label_name=job.label_name,
                     bbox=job.bbox,
                     preds=preds,
-                    crop_hw=crop_hw,
+                    crop_hw=job.crop_hw,
                     use_table_structure=use_table_structure,
                 )
             except Exception as exc:
@@ -966,13 +940,13 @@ def _run_remote_ocr(
                 prepared.page_image_b64,
                 prepared.detections,
                 prepared.wanted_labels,
-                as_b64=True,
             )
-            for label_name, bbox, crop_b64 in crops:
-                crop_b64 = _pad_remote_ocr_crop(crop_b64)
+            for label_name, bbox, crop_array in crops:
+                crop_array, _, crop_hw = _prepare_ocr_crop(crop_array, "bottom_right")
+                crop_b64 = _np_rgb_to_b64_png(crop_array)
                 if row_results[prepared.row_index].error is not None:
                     break
-                pending.append(_RemoteOCRCropJob(prepared.row_index, prepared.row, label_name, bbox, crop_b64))
+                pending.append(_RemoteOCRCropJob(prepared.row_index, prepared.row, label_name, bbox, crop_b64, crop_hw))
                 if len(pending) == window_size:
                     _flush(pending)
                     pending = []
